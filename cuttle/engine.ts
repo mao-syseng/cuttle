@@ -1,4 +1,6 @@
-// Based on https://www.cuttle.cards/rules, with random discards on Four and draw two on Five.
+// Based on https://www.cuttle.cards/rules, with no hand limit, random discards on Four, draw two on Five,
+// and no Threes retrievable by Three. Nine only works as a one-off, not as a counter to Royals.
+// `State` holds every hidden card and the random seed; use `getView` for anything shown to a player.
 // Cards are suit * 13 + rank - 1. Deck index 0 is the top.
 export type Player = 0 | 1
 export type Card = number
@@ -23,7 +25,6 @@ export type Action =
   | { type: "draw" | "pass" | "accept"; player: Player }
   | { type: "play"; player: Player; play: Play }
   | { type: "counter" | "retrieve" | "scrap-revealed"; player: Player; card: Card }
-  | { type: "discard"; player: Player; cards: Card[] }
 
 type CounterPhase = {
   kind: "counter"
@@ -34,7 +35,6 @@ type CounterPhase = {
 export type Phase =
   | { kind: "turn" }
   | { kind: "retrieve" }
-  | { kind: "hand-limit" }
   | CounterPhase
   | { kind: "seven"; cards: Card[] }
   | { kind: "finished"; winner: Player | null }
@@ -51,14 +51,21 @@ export type State = {
   phase: Phase
 }
 
-type ChoiceAction = Exclude<Action, { type: "discard" }>
+export type Prompt = { player: null; actions: [] } | { player: Player; actions: Action[] }
 
-export type Prompt =
-  | { player: null; actions: []; selection?: never }
-  | { player: Player; actions: ChoiceAction[]; selection?: never }
-  | { player: Player; selection: { type: "discard"; cards: Card[]; count: number }; actions?: never }
+// What one player may see. `hand` is null when it is hidden from the viewer.
+export type PlayerView = { hand: Card[] | null; handSize: number; royals: Card[] }
+export type View = {
+  viewer: Player
+  turn: Player
+  players: [PlayerView, PlayerView]
+  deckSize: number
+  scrap: Card[]
+  points: Point[]
+  consecutivePasses: number
+  phase: Phase
+}
 
-const HAND_LIMIT = 8
 const WIN_POINTS = [21, 14, 10, 5, 0]
 const other = (player: Player): Player => (player === 0 ? 1 : 0)
 const rank = (card: Card) => (card % 13) + 1
@@ -107,12 +114,12 @@ function protectedByQueen(state: State, player: Player, card: Card) {
   return state.players[player].royals.some(queen => rank(queen) === 12 && queen !== card)
 }
 
-function plays(state: State, cards: readonly Card[]): ChoiceAction[] {
+function plays(state: State, cards: readonly Card[]): Action[] {
   const player = state.turn
   const opponent = other(player)
   const points = state.points.filter(point => pointController(point) === opponent)
   const royals = [...state.players[opponent].royals, ...points.flatMap(point => point.jacks.slice(-1).map(jack => jack.card))]
-  const actions: ChoiceAction[] = []
+  const actions: Action[] = []
 
   for (const card of cards) {
     const value = rank(card)
@@ -162,7 +169,7 @@ function plays(state: State, cards: readonly Card[]): ChoiceAction[] {
   return actions
 }
 
-// Returns actions the current player can take, or a request to choose a set of cards.
+// Returns actions the current player can take.
 export function getPrompt(state: State): Prompt {
   const { phase, turn, players, deck } = state
   const hand = players[turn].hand
@@ -180,7 +187,7 @@ export function getPrompt(state: State): Prompt {
       const twos = protectedByQueen(state, other(player), pending) ? [] : players[player].hand.filter(card => rank(card) === 2)
       return {
         player,
-        actions: [{ type: "accept", player }, ...twos.map<ChoiceAction>(card => ({ type: "counter", player, card }))],
+        actions: [{ type: "accept", player }, ...twos.map<Action>(card => ({ type: "counter", player, card }))],
       }
     }
     case "retrieve":
@@ -195,48 +202,52 @@ export function getPrompt(state: State): Prompt {
         actions: actions.length ? actions : phase.cards.map(card => ({ type: "scrap-revealed", player: turn, card })),
       }
     }
-    case "hand-limit":
-      return {
-        player: turn,
-        selection: {
-          type: "discard",
-          cards: hand.slice(),
-          count: hand.length - HAND_LIMIT,
-        },
-      }
   }
 }
 
-function sameAction(a: Action, b: ChoiceAction): boolean {
+// Returns the state as `viewer` may see it: their own hand, and the opponent's hand only while they control an Eight (Glasses).
+// The deck order and random seed are never exposed. Cards revealed by a Seven or in a counter chain are public.
+export function getView(state: State, viewer: Player): View {
+  const glasses = state.players[viewer].royals.some(card => rank(card) === 8)
+  const view = ([0, 1] as const).map<PlayerView>(player => {
+    const { hand, royals } = state.players[player]
+    return { hand: player === viewer || glasses ? hand : null, handSize: hand.length, royals }
+  }) as [PlayerView, PlayerView]
+
+  return structuredClone({
+    viewer,
+    turn: state.turn,
+    players: view,
+    deckSize: state.deck.length,
+    scrap: state.scrap,
+    points: state.points,
+    consecutivePasses: state.consecutivePasses,
+    phase: state.phase,
+  })
+}
+
+function sameAction(a: Action, b: Action): boolean {
   if (a.type !== b.type || a.player !== b.player) return false
   const cardA = "card" in a ? a.card : undefined
   const cardB = "card" in b ? b.card : undefined
   if (cardA !== cardB) return false
   if (a.type === "play" && b.type === "play") {
-    return a.play?.mode === b.play.mode && a.play.card === b.play.card && a.play.target === b.play.target
+    return a.play.mode === b.play.mode && a.play.card === b.play.card && a.play.target === b.play.target
   }
   return true
 }
 
-function validate(state: State, action: Action) {
-  const { player, actions, selection } = getPrompt(state)
-  if (selection && action?.player === player && action.type === selection.type) {
-    const { cards } = action
-    if (
-      Array.isArray(cards) &&
-      cards.length === selection.count &&
-      new Set(cards).size === cards.length &&
-      [...cards].every(card => selection.cards.includes(card))
-    ) {
-      return
-    }
-  }
-  if (action && actions?.some(candidate => sameAction(action, candidate))) return
-  throw new Error("That action is not available in the current phase.")
+// Returns the engine-generated action matching the input, so the reducer never acts on caller-supplied objects.
+function validate(state: State, action: Action): Action {
+  const chosen = getPrompt(state).actions.find(candidate => sameAction(action, candidate))
+  if (!chosen) throw new Error("That action is not available in the current phase.")
+  return chosen
 }
 
-function remove(cards: Card[], card: Card) {
-  cards.splice(cards.indexOf(card), 1)
+function remove<T>(items: T[], item: T) {
+  const index = items.indexOf(item)
+  if (index === -1) throw new Error("Cannot remove an item that is not present.")
+  items.splice(index, 1)
 }
 
 function endTurn(state: State) {
@@ -249,8 +260,6 @@ function endTurn(state: State) {
   }
   if (state.consecutivePasses === 3) {
     state.phase = { kind: "finished", winner: null }
-  } else if (state.players[state.turn].hand.length > HAND_LIMIT) {
-    state.phase = { kind: "hand-limit" }
   } else {
     state.turn = other(state.turn)
     state.phase = { kind: "turn" }
@@ -258,26 +267,20 @@ function endTurn(state: State) {
 }
 
 function takeFromField(state: State, card: Card) {
-  const index = state.points.findIndex(point => point.card === card)
-  if (index !== -1) {
-    const [point] = state.points.splice(index, 1)
-    state.scrap.push(...point!.jacks.map(jack => jack.card))
+  const stack = state.points.find(point => point.card === card)
+  if (stack) {
+    remove(state.points, stack)
+    state.scrap.push(...stack.jacks.map(jack => jack.card))
     return
   }
-  const point = state.points.find(point => point.jacks.at(-1)?.card === card)
-  if (point) {
-    point.jacks.pop()
+  const jacked = state.points.find(point => point.jacks.at(-1)?.card === card)
+  if (jacked) {
+    jacked.jacks.pop()
     return
   }
   const owner = state.players.find(player => player.royals.includes(card))
-  remove(owner!.royals, card)
-}
-
-function discard(state: State, player: Player, cards: readonly Card[]) {
-  for (const card of cards) {
-    remove(state.players[player].hand, card)
-    state.scrap.push(card)
-  }
+  if (!owner) throw new Error(`Card ${card} is not on the field.`)
+  remove(owner.royals, card)
 }
 
 function resolveOneOff(state: State, { effect, counters }: CounterPhase) {
@@ -351,9 +354,12 @@ function play(state: State, { mode, card, target }: Play) {
       takeFromField(state, target)
       state.scrap.push(target, card)
       break
-    case "jack":
-      state.points.find(point => point.card === target)!.jacks.push({ card, player: turn })
+    case "jack": {
+      const stack = state.points.find(point => point.card === target)
+      if (!stack) throw new Error(`Card ${target} is not a point card in play.`)
+      stack.jacks.push({ card, player: turn })
       break
+    }
     case "one-off":
       state.phase = { kind: "counter", effect: { card, target }, counters: [] }
       return
@@ -363,42 +369,41 @@ function play(state: State, { mode, card, target }: Play) {
 
 // Returns a new state. Invalid actions throw and leave the input state untouched.
 export function reducer(state: State, action: Action): State {
-  validate(state, action)
+  const chosen = validate(state, action)
   const next = structuredClone(state)
-  const { player, type } = action
-  const hand = next.players[player].hand
+  const { phase } = next
+  const hand = next.players[chosen.player].hand
 
-  if (state.phase.kind === "turn") next.consecutivePasses = 0
-  switch (type) {
+  // Passes are only possible at the start of a turn, so any other action breaks the streak.
+  next.consecutivePasses = chosen.type === "pass" ? state.consecutivePasses + 1 : 0
+
+  if (phase.kind === "counter") {
+    // The prompt only offers "counter" or "accept" here.
+    if (chosen.type === "counter") {
+      remove(hand, chosen.card)
+      phase.counters.push(chosen.card)
+    } else {
+      resolveOneOff(next, phase)
+    }
+    return next
+  }
+
+  switch (chosen.type) {
     case "draw":
       hand.push(next.deck.shift()!)
       break
-    case "pass":
-      next.consecutivePasses = state.consecutivePasses + 1
-      break
     case "play":
-      play(next, action.play)
-      return next
-    case "counter":
-      if (next.phase.kind !== "counter") throw new Error("No effect to counter.")
-      remove(hand, action.card)
-      next.phase.counters.push(action.card)
-      return next
-    case "accept":
-      if (next.phase.kind !== "counter") throw new Error("No effect to resolve.")
-      resolveOneOff(next, next.phase)
+      play(next, chosen.play)
       return next
     case "retrieve":
-      remove(next.scrap, action.card)
-      hand.push(action.card)
-      break
-    case "discard":
-      discard(next, player, action.cards)
+      remove(next.scrap, chosen.card)
+      hand.push(chosen.card)
       break
     case "scrap-revealed":
-      if (next.phase.kind !== "seven") throw new Error("No revealed cards to scrap.")
-      next.scrap.push(action.card)
-      next.deck.unshift(...next.phase.cards.filter(revealed => revealed !== action.card))
+      if (phase.kind === "seven") {
+        next.scrap.push(chosen.card)
+        next.deck.unshift(...phase.cards.filter(revealed => revealed !== chosen.card))
+      }
       break
   }
   endTurn(next)

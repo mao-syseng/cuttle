@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { createGame, getPrompt, pointController, reducer, score } from "./engine.ts"
+import { createGame, getPrompt, getView, pointController, reducer, score } from "./engine.ts"
 import type { Card, Play, Player, Point, State } from "./engine.ts"
 
 const fullDeck = Array.from({ length: 52 }, (_, card) => card)
@@ -53,6 +53,15 @@ describe("turns and results", () => {
     expect(next.deck[0]).toBe(12)
     expect(next.turn).toBe(1)
     expect(initial).toEqual(before)
+  })
+
+  it("draws into a hand of eight cards and passes the turn", () => {
+    const initial = position({ hand: [0, 1, 2, 3, 4, 5, 6, 7], deck: [8, 9] })
+    const next = reducer(initial, { type: "draw", player: 0 })
+
+    expect(next.players[0].hand).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8])
+    expect(next.phase).toEqual({ kind: "turn" })
+    expect(getPrompt(next).player).toBe(1)
   })
 
   it("rejects out-of-turn actions and cards outside the player's hand", () => {
@@ -129,16 +138,13 @@ describe("one-offs", () => {
     },
   )
 
-  it("draws two cards for Five before asking the player to discard down to eight", () => {
-    let state = oneOff(position({ hand: [4, 0, 1, 2, 3, 5, 6, 7], deck: [11, 12, 13] }), 4)
-    expect(state.players[0].hand).toEqual([0, 1, 2, 3, 5, 6, 7, 11, 12])
-    expect(state.deck).toEqual([13])
-    expect(state.scrap).toEqual([4])
-    expect(getPrompt(state).selection).toMatchObject({ type: "discard", count: 1 })
-
-    state = reducer(state, { type: "discard", player: 0, cards: [11] })
-    expect(state.players[0].hand).toHaveLength(8)
-    expect(state.turn).toBe(1)
+  it("keeps both cards drawn by Five even when the hand grows to nine", () => {
+    const next = oneOff(position({ hand: [4, 0, 1, 2, 3, 5, 6, 7], deck: [11, 12, 13] }), 4)
+    expect(next.players[0].hand).toEqual([0, 1, 2, 3, 5, 6, 7, 11, 12])
+    expect(next.deck).toEqual([13])
+    expect(next.scrap).toEqual([4])
+    expect(next.phase).toEqual({ kind: "turn" })
+    expect(getPrompt(next).player).toBe(1)
   })
 
   it("draws the last card for Five when only one remains", () => {
@@ -175,5 +181,42 @@ describe("one-offs", () => {
     if (!point) throw new Error("Expected the point card to remain in play.")
     expect(point.jacks).toEqual([])
     expect(pointController(point)).toBe(0)
+  })
+})
+
+describe("views", () => {
+  it("hides the opponent's hand, the deck, and the seed", () => {
+    const view = getView(position({ hand: [0, 1], opponent: [17, 18, 19], deck: [30, 31], seed: 7 }), 0)
+
+    expect(view.players[0]).toMatchObject({ hand: [0, 1], handSize: 2 })
+    expect(view.players[1]).toMatchObject({ hand: null, handSize: 3 })
+    expect(view.deckSize).toBe(2)
+    expect(JSON.stringify(view)).not.toMatch(/30|31|17|18|19|randomSeed|"deck"/)
+  })
+
+  it("shows the opponent's hand only to the player controlling an Eight", () => {
+    const state = position({ hand: [0], opponent: [17, 18], royals: [[7], []] })
+
+    expect(getView(state, 0).players[1].hand).toEqual([17, 18])
+    expect(getView(state, 1).players[0].hand).toBeNull()
+  })
+
+  it("does not reveal a hand for an Eight played as a point", () => {
+    const state = position({ opponent: [17], points: [{ card: 7, originalPlayer: 0, jacks: [] }] })
+    expect(getView(state, 0).players[1].hand).toBeNull()
+  })
+
+  it("shows cards revealed by a Seven to both players", () => {
+    const revealed = oneOff(position({ hand: [6], deck: [9, 12, 13] }), 6)
+
+    for (const viewer of [0, 1] as const) {
+      expect(getView(revealed, viewer).phase).toEqual({ kind: "seven", cards: [9, 12] })
+    }
+  })
+
+  it("returns a copy that cannot change the state", () => {
+    const state = position({ hand: [0], scrap: [5] })
+    getView(state, 0).scrap.push(9)
+    expect(state.scrap).toEqual([5])
   })
 })
