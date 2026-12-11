@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it } from "bun:test"
 import { createGame, getPrompt, getView, pointController, reducer, score } from "./engine.ts"
 import type { Card, Play, Player, Point, State } from "./engine.ts"
 

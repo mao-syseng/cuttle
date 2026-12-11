@@ -39,6 +39,8 @@ Match a click or drop to an action in the current prompt before dispatching it. 
 
 ## Render on a server (htmx)
 
+[`web/`](../web) is a working example of this: a Hono server that renders plain HTML forms.
+
 `State` contains every hand, the deck order, and the random seed, so never send it to a player. Keep it on the server and render from `getView(state, viewer)`, which returns what that player may see:
 
 - `players[n].hand` is the cards in that hand, or `null` when hidden. You always see your own hand. You also see your opponent's hand while you control an Eight played as a Royal (Glasses).
@@ -69,4 +71,4 @@ On the POST, call `getPrompt(state)` again, check that `prompt.player` is the pl
 
 ## Run the tests
 
-From the repository root, install dependencies with `npm ci`, then run `npm test` to start Vitest in watch mode. Run `npm test -- --run` for a single pass over the [engine tests](./engine.test.ts) and the [random-play fuzz test](./fuzz.test.ts).
+From the repository root, install dependencies with `bun install`, then run `bun test` for the [engine tests](./engine.test.ts), the [random-play fuzz test](./fuzz.test.ts), and the [web server tests](../web/app.test.ts).

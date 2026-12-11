@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it } from "bun:test"
 import { createGame, getPrompt, reducer } from "./engine.ts"
 import type { Card, State } from "./engine.ts"
 
@@ -32,30 +32,37 @@ function cardsInPlay(state: State): Card[] {
   return cards
 }
 
+function check(condition: boolean, message: string) {
+  if (!condition) throw new Error(message)
+}
+
 describe("random play", () => {
-  it(`finishes ${GAMES} games without losing cards, getting stuck, or mutating input`, () => {
-    for (let game = 0; game < GAMES; game++) {
-      const next = random(game + 1)
-      let state = createGame(shuffled(next), next() < 0.5 ? 0 : 1, game)
+  it(
+    `finishes ${GAMES} games without losing cards, getting stuck, or mutating input`,
+    () => {
+      for (let game = 0; game < GAMES; game++) {
+        const next = random(game + 1)
+        let state = createGame(shuffled(next), next() < 0.5 ? 0 : 1, game)
 
-      for (let step = 0; state.phase.kind !== "finished"; step++) {
-        const where = `game ${game}, step ${step}, phase ${state.phase.kind}`
-        expect(step, `${where}: did not finish`).toBeLessThan(MAX_STEPS)
+        for (let step = 0; state.phase.kind !== "finished"; step++) {
+          const where = `game ${game}, step ${step}, phase ${state.phase.kind}`
+          check(step < MAX_STEPS, `${where}: did not finish`)
 
-        const prompt = getPrompt(state)
-        expect(prompt.actions.length, `${where}: no actions available`).toBeGreaterThan(0)
+          const prompt = getPrompt(state)
+          check(prompt.actions.length > 0, `${where}: no actions available`)
 
-        const before = structuredClone(state)
-        const after = reducer(state, prompt.actions[Math.floor(next() * prompt.actions.length)]!)
-        expect(state, `${where}: input state was mutated`).toEqual(before)
+          const before = structuredClone(state)
+          const after = reducer(state, prompt.actions[Math.floor(next() * prompt.actions.length)]!)
+          check(Bun.deepEquals(state, before), `${where}: input state was mutated`)
 
-        const cards = cardsInPlay(after)
-        expect(cards.length, `${where}: card count`).toBe(52)
-        expect(new Set(cards).size, `${where}: duplicated card`).toBe(52)
-        state = after
+          const cards = cardsInPlay(after)
+          check(cards.length === 52 && new Set(cards).size === 52, `${where}: cards were lost or duplicated`)
+          state = after
+        }
+
+        expect(getPrompt(state)).toEqual({ player: null, actions: [] })
       }
-
-      expect(getPrompt(state)).toEqual({ player: null, actions: [] })
-    }
-  }, 60_000)
+    },
+    60_000,
+  )
 })
