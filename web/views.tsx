@@ -1,7 +1,6 @@
 import type { Child } from "hono/jsx"
 import { raw } from "hono/html"
-import { getPrompt, getView, pointController, score, type Action, type Card, type Player, type View } from "../cuttle/engine.ts"
-import { isFull, type Match } from "./matches.ts"
+import { getPrompt, getView, pointController, score, type Action, type Card, type Player, type State, type View } from "../cuttle/engine.ts"
 
 const RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
 const SUITS = ["♣", "♦", "♥", "♠"]
@@ -16,7 +15,7 @@ const ONE_OFF_EFFECTS: Record<number, string> = {
   9: "put a card on top of the deck",
 }
 
-export const cardName = (card: Card) => `${RANKS[card % 13]}${SUITS[Math.floor(card / 13)]}`
+const cardName = (card: Card) => `${RANKS[card % 13]}${SUITS[Math.floor(card / 13)]}`
 const label = (player: Player) => `Player ${player + 1}`
 const otherPlayer = (player: Player): Player => (player === 0 ? 1 : 0)
 
@@ -61,52 +60,14 @@ export function Layout({ title, refresh, children }: { title: string; refresh?: 
   )
 }
 
-export function Lobby({ matches }: { matches: Match[] }) {
+export function Lobby() {
   return (
     <Layout title="Cuttle">
       <h1>Cuttle</h1>
       <form method="post" action="/games">
         <button type="submit">Start a new game</button>
       </form>
-      <h2>Games</h2>
-      {matches.length ? (
-        <ul>
-          {matches.map(({ id, state, tokens }) => (
-            <li>
-              <a href={`/games/${id}`}>Game {id}</a>{" "}
-              {state.phase.kind === "finished" ? "finished" : tokens.includes(null) ? "waiting for an opponent" : "in progress"}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p>No games yet.</p>
-      )}
     </Layout>
-  )
-}
-
-export function Message({ title, children }: { title: string; children?: Child }) {
-  return (
-    <Layout title={title}>
-      <h1>{title}</h1>
-      {children}
-      <p>
-        <a href="/">Back to the lobby</a>
-      </p>
-    </Layout>
-  )
-}
-
-export function JoinPage({ match }: { match: Match }) {
-  if (isFull(match)) {
-    return <Message title="Game full">Both seats in game {match.id} are taken.</Message>
-  }
-  return (
-    <Message title={`Join game ${match.id}`}>
-      <form method="post" action={`/games/${match.id}/join`}>
-        <button type="submit">Join this game</button>
-      </form>
-    </Message>
   )
 }
 
@@ -150,8 +111,8 @@ function actionLabel(action: Action, view: View): string {
   }
 }
 
-function Side({ match, view, player }: { match: Match; view: View; player: Player }) {
-  const { points, goal } = score(match.state, player)
+function Side({ state, view, player }: { state: State; view: View; player: Player }) {
+  const { points, goal } = score(state, player)
   const { hand, handSize, royals } = view.players[player]
   const owned = view.points.filter(point => pointController(point) === player)
   const you = player === view.viewer
@@ -225,44 +186,52 @@ function Pending({ view }: { view: View }) {
   }
 }
 
-export function MatchPage({ match, seat }: { match: Match; seat: Player }) {
-  const view = getView(match.state, seat)
+export function GamePage({
+  id,
+  state,
+  seat,
+  waitingForOpponent,
+}: {
+  id: string
+  state: State
+  seat: Player
+  waitingForOpponent: boolean
+}) {
+  const view = getView(state, seat)
   const opponent = otherPlayer(seat)
-  const waiting = !isFull(match)
-  const prompt = getPrompt(match.state)
-  const myMove = !waiting && prompt.player === seat
+  const prompt = getPrompt(state)
+  const myMove = !waitingForOpponent && prompt.player === seat
   const finished = view.phase.kind === "finished"
 
   return (
-    <Layout title={`Cuttle ${match.id}`} refresh={!myMove && !finished}>
+    <Layout title={`Cuttle ${id}`} refresh={!myMove && !finished}>
       <p>
-        <a href="/">Lobby</a> · Game {match.id} · You are {label(seat)}
+        <a href="/">Lobby</a> · Game {id} · You are {label(seat)}
       </p>
 
-      {waiting ? (
+      {waitingForOpponent ? (
         <p>
-          Waiting for an opponent. Send them <a href={`/games/${match.id}`}>/games/{match.id}</a> to join.
+          Waiting for an opponent. Send them <a href={`/games/${id}`}>/games/{id}</a> to join.
         </p>
       ) : (
         <>
           <Pending view={view} />
-          <Side match={match} view={view} player={opponent} />
+          <Side state={state} view={view} player={opponent} />
           <section>
             <p>Deck: {view.deckSize} cards</p>
             <p>
               Scrap pile: <Cards cards={view.scrap} empty="empty" />
             </p>
           </section>
-          <Side match={match} view={view} player={seat} />
+          <Side state={state} view={view} player={seat} />
 
-          {myMove && prompt.player === seat && (
+          {myMove && (
             <section>
               <h2>Your move</h2>
               <ul>
                 {prompt.actions.map((action, index) => (
                   <li>
-                    <form method="post" action={`/games/${match.id}/act`}>
-                      <input type="hidden" name="version" value={match.version} />
+                    <form method="post" action={`/games/${id}/act`}>
                       <button type="submit" name="index" value={index}>
                         {actionLabel(action, view)}
                       </button>
@@ -273,9 +242,7 @@ export function MatchPage({ match, seat }: { match: Match; seat: Player }) {
             </section>
           )}
           {!myMove && !finished && (
-            <p>
-              Waiting for {label(prompt.player ?? opponent)} (this page refreshes automatically).
-            </p>
+            <p>Waiting for {label(prompt.player ?? opponent)} (this page refreshes automatically).</p>
           )}
         </>
       )}
